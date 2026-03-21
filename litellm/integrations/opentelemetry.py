@@ -1101,7 +1101,10 @@ class OpenTelemetry(CustomLogger):
             if role == "tool" and msg.get("id"):
                 attrs["id"] = msg["id"]
             if self.message_logging and msg.get("content"):
-                attrs["gen_ai.prompt"] = msg["content"]
+                content = msg["content"]
+                if not isinstance(content, str):
+                    content = safe_dumps(content)
+                attrs["gen_ai.prompt"] = content
 
             log_record = SdkLogRecord(
                 timestamp=self._to_ns(datetime.now()),
