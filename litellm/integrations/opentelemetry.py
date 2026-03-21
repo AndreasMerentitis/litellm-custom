@@ -1099,7 +1099,7 @@ class OpenTelemetry(CustomLogger):
                 "gen_ai.system": provider,
             }
             if role == "tool" and msg.get("id"):
-                attrs["id"] = msg["id"]
+                attrs["id"] = str(msg["id"])
             if self.message_logging and msg.get("content"):
                 content = msg["content"]
                 if not isinstance(content, str):
@@ -1128,7 +1128,10 @@ class OpenTelemetry(CustomLogger):
             }
             body_msg = choice.get("message", {})
             if self.message_logging and body_msg.get("content"):
-                attrs["message.content"] = body_msg["content"]
+                msg_content = body_msg["content"]
+                if not isinstance(msg_content, str):
+                    msg_content = safe_dumps(msg_content)
+                attrs["message.content"] = msg_content
             body = {
                 "index": idx,
                 "finish_reason": choice.get("finish_reason"),
@@ -1563,7 +1566,7 @@ class OpenTelemetry(CustomLogger):
             self.safe_set_attribute(
                 span=span,
                 key=SpanAttributes.LLM_SYSTEM.value,
-                value=litellm_params.get("custom_llm_provider", "Unknown"),
+                value=litellm_params.get("custom_llm_provider") or "Unknown",
             )
 
             # The maximum number of tokens the LLM generates for a request.
