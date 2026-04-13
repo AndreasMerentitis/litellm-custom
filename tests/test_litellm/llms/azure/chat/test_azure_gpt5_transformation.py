@@ -11,15 +11,11 @@ def config() -> AzureOpenAIGPT5Config:
 
 def test_azure_gpt5_supports_reasoning_effort(config: AzureOpenAIGPT5Config):
     assert "reasoning_effort" in config.get_supported_openai_params(model="gpt-5")
-    assert "reasoning_effort" in config.get_supported_openai_params(
-        model="gpt5_series/my-deployment"
-    )
+    assert "reasoning_effort" in config.get_supported_openai_params(model="gpt5_series/my-deployment")
 
 
 def test_azure_gpt5_allows_tool_choice_for_deployment_names():
-    supported_params = litellm.get_supported_openai_params(
-        model="gpt-5-chat-2025-08-07", custom_llm_provider="azure"
-    )
+    supported_params = litellm.get_supported_openai_params(model="gpt-5-chat-2025-08-07", custom_llm_provider="azure")
     assert supported_params is not None
     assert "tool_choice" in supported_params
     # gpt-5-chat* should not be treated as a GPT-5 reasoning model
@@ -71,9 +67,7 @@ def test_azure_gpt5_codex_model_detection(config: AzureOpenAIGPT5Config):
 def test_azure_gpt5_codex_supports_reasoning_effort(config: AzureOpenAIGPT5Config):
     """Test that Azure GPT-5-Codex supports reasoning_effort parameter."""
     assert "reasoning_effort" in config.get_supported_openai_params(model="gpt-5-codex")
-    assert "reasoning_effort" in config.get_supported_openai_params(
-        model="gpt5_series/gpt-5-codex"
-    )
+    assert "reasoning_effort" in config.get_supported_openai_params(model="gpt5_series/gpt-5-codex")
 
 
 def test_azure_gpt5_codex_maps_max_tokens(config: AzureOpenAIGPT5Config):
@@ -167,7 +161,7 @@ def test_azure_gpt5_1_temperature_with_reasoning_effort_other_values(config: Azu
             drop_params=False,
             api_version="2024-05-01-preview",
         )
-    
+
     # Test that temperature=1 is allowed with other reasoning_effort values
     params = config.map_openai_params(
         non_default_params={"temperature": 1.0, "reasoning_effort": "medium"},
@@ -192,11 +186,13 @@ def test_azure_gpt5_1_series_temperature_handling(config: AzureOpenAIGPT5Config)
     assert params["temperature"] == 0.6
 
 
-def test_azure_gpt5_4_preserves_reasoning_effort_when_tools_present(config: AzureOpenAIGPT5Config):
-    """Azure GPT-5.4+ no longer drops reasoning_effort when tools are present.
+def test_azure_gpt5_4_drops_reasoning_effort_when_tools_present(config: AzureOpenAIGPT5Config):
+    """Azure Chat Completions: gpt-5.4+ drops reasoning_effort when tools are present.
 
-    Both OpenAI and Azure now route tools+reasoning to the Responses API bridge,
-    so reasoning_effort must be preserved in map_openai_params.
+    Azure's Responses API causes false-positive content filter blocks on reasoning
+    output, so Azure gpt-5.4 stays on Chat Completions API (unlike OpenAI which routes
+    to Responses API). Chat Completions API does not support tools + reasoning together,
+    so reasoning_effort is dropped.
     """
     tools = [{"type": "function", "function": {"name": "test", "description": "test"}}]
     params = config.map_openai_params(
@@ -206,7 +202,7 @@ def test_azure_gpt5_4_preserves_reasoning_effort_when_tools_present(config: Azur
         drop_params=False,
         api_version="2024-05-01-preview",
     )
-    assert params.get("reasoning_effort") == "high"
+    assert "reasoning_effort" not in params
     assert params["tools"] == tools
 
 
@@ -291,4 +287,3 @@ def test_azure_gpt5_1_does_not_support_logprobs(config: AzureOpenAIGPT5Config):
     supported_params = config.get_supported_openai_params(model="gpt-5.1")
     assert "logprobs" not in supported_params
     assert "top_logprobs" not in supported_params
-
