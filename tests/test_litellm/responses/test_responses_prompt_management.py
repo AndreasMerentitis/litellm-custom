@@ -26,6 +26,7 @@ from litellm.types.llms.openai import AllMessageValues
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_logging_obj(
     merged_model: str,
     merged_messages: List[AllMessageValues],
@@ -40,9 +41,7 @@ def _make_logging_obj(
     logging_obj.should_run_prompt_management_hooks.return_value = should_run
     prompt_return = (merged_model, merged_messages, merged_optional_params)
     logging_obj.get_chat_completion_prompt.return_value = prompt_return
-    logging_obj.async_get_chat_completion_prompt = AsyncMock(
-        return_value=prompt_return
-    )
+    logging_obj.async_get_chat_completion_prompt = AsyncMock(return_value=prompt_return)
     logging_obj.model_call_details = {}
     return logging_obj
 
@@ -55,18 +54,15 @@ def _patch_responses_dispatch():
             return_value=("gpt-4o", "openai", None, None),
         ),
         patch(
-            "litellm.responses.mcp.litellm_proxy_mcp_handler."
-            "LiteLLM_Proxy_MCP_Handler._should_use_litellm_mcp_gateway",
+            "litellm.responses.mcp.litellm_proxy_mcp_handler.LiteLLM_Proxy_MCP_Handler._should_use_litellm_mcp_gateway",
             return_value=False,
         ),
         patch(
-            "litellm.responses.main.ProviderConfigManager"
-            ".get_provider_responses_api_config",
+            "litellm.responses.main.ProviderConfigManager.get_provider_responses_api_config",
             return_value=None,
         ),
         patch(
-            "litellm.responses.main.litellm_completion_transformation_handler"
-            ".response_api_handler",
+            "litellm.responses.main.litellm_completion_transformation_handler.response_api_handler",
             return_value=MagicMock(),
         ),
     ]
@@ -76,8 +72,8 @@ def _patch_responses_dispatch():
 # Tests
 # ---------------------------------------------------------------------------
 
-class TestResponsesAPIPromptManagement:
 
+class TestResponsesAPIPromptManagement:
     def test_str_input_coerced_and_merged(self):
         """[A] str input is wrapped into a message list before being passed to the hook."""
         template_messages: List[AllMessageValues] = [
@@ -96,6 +92,7 @@ class TestResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3]:
             import litellm
+
             litellm.responses(
                 input="Tell me about AI.",
                 model="gpt-4o",
@@ -107,9 +104,7 @@ class TestResponsesAPIPromptManagement:
         logging_obj.get_chat_completion_prompt.assert_called_once()
         call_kwargs = logging_obj.get_chat_completion_prompt.call_args.kwargs
         # str was coerced to a single user message before being passed to the hook
-        assert call_kwargs["messages"] == [
-            {"role": "user", "content": "Tell me about AI."}
-        ]
+        assert call_kwargs["messages"] == [{"role": "user", "content": "Tell me about AI."}]
         assert call_kwargs["prompt_id"] == "summariser-prompt"
 
     def test_list_input_merged_with_template(self):
@@ -130,6 +125,7 @@ class TestResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3]:
             import litellm
+
             litellm.responses(
                 input=client_messages,  # type: ignore[arg-type]
                 model="gpt-4o",
@@ -152,6 +148,7 @@ class TestResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3]:
             import litellm
+
             litellm.responses(
                 input="Hello",
                 model="gpt-4o",
@@ -182,6 +179,7 @@ class TestResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3] as mock_handler:
             import litellm
+
             litellm.responses(
                 input="Hello",
                 model="gpt-4o",
@@ -207,6 +205,7 @@ class TestResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3] as mock_handler:
             import litellm
+
             litellm.responses(
                 input="What is AI?",
                 model="gpt-4o",
@@ -237,6 +236,7 @@ class TestResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3]:
             import litellm
+
             litellm.responses(
                 input=mixed_input,  # type: ignore[arg-type]
                 model="gpt-4o",
@@ -274,6 +274,7 @@ class TestResponsesAPIPromptManagement:
             patches[3] as mock_handler,
         ):
             import litellm
+
             litellm.responses(
                 input="Hi",
                 model="gpt-4o",
@@ -309,6 +310,7 @@ class TestAsyncResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3]:
             import litellm
+
             await litellm.aresponses(
                 input="Hi",
                 model="gpt-4o",
@@ -338,6 +340,7 @@ class TestAsyncResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3] as mock_handler:
             import litellm
+
             await litellm.aresponses(
                 input="Hello",
                 model="gpt-4o",
@@ -368,6 +371,7 @@ class TestAsyncResponsesAPIPromptManagement:
         patches = _patch_responses_dispatch()
         with patches[0], patches[1], patches[2], patches[3]:
             import litellm
+
             await litellm.aresponses(
                 input=mixed_input,  # type: ignore[arg-type]
                 model="gpt-4o",
@@ -381,3 +385,144 @@ class TestAsyncResponsesAPIPromptManagement:
         passed_messages = call_kwargs["messages"]
         assert all(isinstance(m, dict) and "role" in m for m in passed_messages)
         assert len(passed_messages) == 1
+
+
+class TestFunctionCallItemsPreservedAfterPromptMerge:
+    """Regression tests for multi-turn Responses API tool-call history.
+
+    When prompt management merges a template into the input, non-message
+    items (function_call, function_call_output, reasoning, etc.) must be
+    preserved in the final ``input`` returned to the caller.  A previous
+    bug filtered them out via the ``client_input`` list-comprehension and
+    then overwrote ``input`` with the merged result, silently dropping all
+    tool-call history.  This caused the LLM to see only the user message
+    on every turn, breaking agent loops (model never progressed past the
+    first step).
+    """
+
+    def test_sync_function_call_items_preserved_after_merge(self):
+        """Sync path: function_call and function_call_output items survive
+        prompt management merging and appear in the returned input."""
+        template_messages: List[AllMessageValues] = [
+            {"role": "system", "content": "You are helpful."},  # type: ignore[list-item]
+        ]
+        user_msg = {"role": "user", "content": "请提交本地代码"}
+        func_call = {
+            "type": "function_call",
+            "name": "skill",
+            "call_id": "call_abc",
+            "arguments": '{"name":"git-master"}',
+        }
+        func_output = {
+            "type": "function_call_output",
+            "call_id": "call_abc",
+            "output": "Loaded git-master. Use Bash for git.",
+        }
+        original_input = [user_msg, func_call, func_output]
+
+        # The hook only receives message items (those with "role") and merges
+        # them with the template.  It must NOT discard the non-message items.
+        merged_messages = template_messages + [user_msg]  # type: ignore[operator]
+
+        logging_obj = _make_logging_obj(
+            merged_model="openai/gpt-4o",
+            merged_messages=merged_messages,
+        )
+
+        from litellm.responses.main import _apply_prompt_management_to_responses_call
+
+        local_vars: dict = {}
+        result_input, _, _ = _apply_prompt_management_to_responses_call(
+            input=original_input,  # type: ignore[arg-type]
+            model="gpt-4o",
+            custom_llm_provider="openai",
+            litellm_logging_obj=logging_obj,
+            kwargs={"prompt_id": "test"},
+            local_vars=local_vars,
+        )
+
+        # result_input must contain both the merged messages AND the
+        # original non-message items (function_call, function_call_output).
+        assert isinstance(result_input, list)
+        types_in_result = [item.get("type") for item in result_input if isinstance(item, dict) and "type" in item]
+        assert "function_call" in types_in_result, "function_call item was dropped by prompt management merge"
+        assert "function_call_output" in types_in_result, (
+            "function_call_output item was dropped by prompt management merge"
+        )
+
+    def test_sync_reasoning_items_preserved_after_merge(self):
+        """Sync path: reasoning items also survive the merge."""
+        template_messages: List[AllMessageValues] = [
+            {"role": "system", "content": "You are helpful."},  # type: ignore[list-item]
+        ]
+        user_msg = {"role": "user", "content": "Hello"}
+        reasoning_item = {"type": "reasoning", "id": "rs_123", "summary": []}
+        original_input = [user_msg, reasoning_item]
+
+        logging_obj = _make_logging_obj(
+            merged_model="openai/gpt-4o",
+            merged_messages=template_messages + [user_msg],  # type: ignore[operator]
+        )
+
+        from litellm.responses.main import _apply_prompt_management_to_responses_call
+
+        result_input, _, _ = _apply_prompt_management_to_responses_call(
+            input=original_input,  # type: ignore[arg-type]
+            model="gpt-4o",
+            custom_llm_provider="openai",
+            litellm_logging_obj=logging_obj,
+            kwargs={"prompt_id": "test"},
+            local_vars={},
+        )
+
+        assert isinstance(result_input, list)
+        types_in_result = [item.get("type") for item in result_input if isinstance(item, dict) and "type" in item]
+        assert "reasoning" in types_in_result, "reasoning item was dropped by prompt management merge"
+
+    @pytest.mark.asyncio
+    async def test_async_function_call_items_preserved_after_merge(self):
+        """Async path: function_call and function_call_output items survive
+        prompt management merging."""
+        template_messages: List[AllMessageValues] = [
+            {"role": "system", "content": "You are helpful."},  # type: ignore[list-item]
+        ]
+        user_msg = {"role": "user", "content": "请提交本地代码"}
+        func_call = {
+            "type": "function_call",
+            "name": "skill",
+            "call_id": "call_abc",
+            "arguments": '{"name":"git-master"}',
+        }
+        func_output = {
+            "type": "function_call_output",
+            "call_id": "call_abc",
+            "output": "Loaded git-master. Use Bash for git.",
+        }
+        original_input = [user_msg, func_call, func_output]
+
+        merged_messages = template_messages + [user_msg]  # type: ignore[operator]
+
+        logging_obj = _make_logging_obj(
+            merged_model="openai/gpt-4o",
+            merged_messages=merged_messages,
+        )
+
+        patches = _patch_responses_dispatch()
+        with patches[0], patches[1], patches[2], patches[3] as mock_handler:
+            import litellm
+
+            await litellm.aresponses(
+                input=original_input,  # type: ignore[arg-type]
+                model="gpt-4o",
+                prompt_id="async-preserve-test",
+                litellm_logging_obj=logging_obj,
+            )
+
+        handler_call_kwargs = mock_handler.call_args.kwargs
+        final_input = handler_call_kwargs.get("input", [])
+
+        types_in_result = [item.get("type") for item in final_input if isinstance(item, dict) and "type" in item]
+        assert "function_call" in types_in_result, "function_call item was dropped in async prompt management merge"
+        assert "function_call_output" in types_in_result, (
+            "function_call_output item was dropped in async prompt management merge"
+        )
