@@ -212,17 +212,17 @@ class ContentFilterGuardrail(CustomGuardrail):
         self.image_model = image_model
         # Store loaded categories
         self.loaded_categories: Dict[str, CategoryConfig] = {}
-        self.category_keywords: Dict[
-            str, Tuple[str, str, ContentFilterAction]
-        ] = {}  # keyword -> (category, severity, action)
+        self.category_keywords: Dict[str, Tuple[str, str, ContentFilterAction]] = (
+            {}
+        )  # keyword -> (category, severity, action)
         # Always-block keywords are checked after exceptions (exceptions take precedence)
         self.always_block_category_keywords: Dict[
             str, Tuple[str, str, ContentFilterAction]
         ] = {}
         # Store conditional categories (identifier_words + block_words)
-        self.conditional_categories: Dict[
-            str, Dict[str, Any]
-        ] = {}  # category_name -> {identifier_words, block_words, action, severity}
+        self.conditional_categories: Dict[str, Dict[str, Any]] = (
+            {}
+        )  # category_name -> {identifier_words, block_words, action, severity}
 
         # Competitor intent checker (optional; airline uses major_airlines.json, generic requires competitors)
         self._competitor_intent_checker: Optional[BaseCompetitorIntentChecker] = None
@@ -1855,6 +1855,36 @@ class ContentFilterGuardrail(CustomGuardrail):
                 exception_str=exception_str,
             )
 
+    def _runs_on_response(self) -> bool:
+        """
+        Whether this guardrail is configured to scan response content.
+
+        Only ``post_call`` is a response-side hook.  ``during_call`` is
+        dispatched by the framework as ``async_moderation_hook`` (runs in
+        parallel to the LLM call on the *input* side) and never reaches
+        ``async_post_call_streaming_iterator_hook``.  ``pre_call`` /
+        ``realtime_input_transcription`` / unset are input-only as well.
+
+        Supports all three accepted ``event_hook`` shapes:
+        - single ``GuardrailEventHooks`` value
+        - ``list`` of ``GuardrailEventHooks``
+        - ``Mode`` (tag-routed)
+        """
+        post_call_value = GuardrailEventHooks.post_call.value
+        hook = self.event_hook
+        if isinstance(hook, list):
+            return any(getattr(h, "value", h) == post_call_value for h in hook)
+        if isinstance(hook, Mode):
+            candidates: List[Union[str, List[str]]] = list(hook.tags.values())
+            if hook.default is not None:
+                candidates.append(hook.default)
+            for value in candidates:
+                items = value if isinstance(value, list) else [value]
+                if any(v == post_call_value for v in items):
+                    return True
+            return False
+        return getattr(hook, "value", hook) == post_call_value
+
     async def async_post_call_streaming_iterator_hook(
         self,
         user_api_key_dict: UserAPIKeyAuth,
@@ -1866,7 +1896,16 @@ class ContentFilterGuardrail(CustomGuardrail):
 
         For BLOCK action: Raises HTTPException immediately when blocked content is detected.
         For MASK action: Content is buffered to handle patterns split across chunks.
+
+        Respects the configured ``event_hook``: if the guardrail is only meant
+        to run on the request (``pre_call``), the response stream is yielded
+        unchanged. Scanning only happens for ``post_call`` / ``during_call``.
         """
+        if not self._runs_on_response():
+            async for item in response:
+                yield item
+            return
+
         accumulated_full_text = ""
         yielded_masked_text_len = 0
         buffer_size = 50  # Increased buffer to catch patterns split across many chunks

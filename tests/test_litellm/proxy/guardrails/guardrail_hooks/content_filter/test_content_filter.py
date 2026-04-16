@@ -22,6 +22,7 @@ from litellm.types.guardrails import (
     ContentFilterAction,
     ContentFilterPattern,
     GuardrailEventHooks,
+    Mode,
 )
 from litellm.types.proxy.guardrails.guardrail_hooks.litellm_content_filter import (
     ContentFilterCategoryConfig,
@@ -407,7 +408,7 @@ class TestContentFilterGuardrail:
         guardrail = ContentFilterGuardrail(
             guardrail_name="test-streaming-mask",
             patterns=patterns,
-            event_hook=GuardrailEventHooks.during_call,
+            event_hook=GuardrailEventHooks.post_call,
         )
 
         # Create mock streaming chunks that split an email
@@ -472,7 +473,7 @@ class TestContentFilterGuardrail:
         guardrail = ContentFilterGuardrail(
             guardrail_name="test-streaming-block",
             patterns=patterns,
-            event_hook=GuardrailEventHooks.during_call,
+            event_hook=GuardrailEventHooks.post_call,
         )
 
         # Create mock streaming chunks with SSN
@@ -2054,3 +2055,195 @@ class TestTracingFieldsE2E:
         # No detections, so these should be None
         assert slg.get("detection_method") is None
         assert slg.get("match_details") is None
+
+
+class TestStreamingHookRespectsEventHook:
+    """
+    The streaming iterator hook must only scan response content when the
+    guardrail is configured for ``post_call``.  ``during_call`` is
+    dispatched by the framework as ``async_moderation_hook`` (input-side,
+    parallel to the LLM call) and never reaches the streaming iterator.
+    ``pre_call`` is request-only.  In all non-``post_call`` modes the
+    stream must pass through unchanged.
+    """
+
+    def _patterns(self):
+        return [
+            ContentFilterPattern(
+                pattern_type="prebuilt",
+                pattern_name="email",
+                action=ContentFilterAction.MASK,
+            ),
+        ]
+
+    async def _collect_stream(self, guardrail):
+        from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
+
+        async def mock_stream():
+            yield ModelResponseStream(
+                id="chunk1",
+                choices=[
+                    StreamingChoices(
+                        delta=Delta(content="Contact me at test@ex"), index=0
+                    )
+                ],
+                model="gpt-4",
+            )
+            yield ModelResponseStream(
+                id="chunk2",
+                choices=[
+                    StreamingChoices(
+                        delta=Delta(content="ample.com for info"),
+                        index=0,
+                        finish_reason="stop",
+                    )
+                ],
+                model="gpt-4",
+            )
+
+        collected = ""
+        async for chunk in guardrail.async_post_call_streaming_iterator_hook(
+            user_api_key_dict=MagicMock(),
+            response=mock_stream(),
+            request_data={},
+        ):
+            if chunk.choices[0].delta.content:
+                collected += chunk.choices[0].delta.content
+        return collected
+
+    @pytest.mark.asyncio
+    async def test_pre_call_does_not_mask_response(self):
+        """pre_call guards must leave streamed response text untouched."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-pre-call-no-response-scan",
+            patterns=self._patterns(),
+            event_hook=GuardrailEventHooks.pre_call,
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" in content
+        assert "[EMAIL_REDACTED]" not in content
+
+    @pytest.mark.asyncio
+    async def test_post_call_masks_response(self):
+        """post_call guards mask matches in streamed response text."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-post-call-masks",
+            patterns=self._patterns(),
+            event_hook=GuardrailEventHooks.post_call,
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" not in content
+        assert "[EMAIL_REDACTED]" in content
+
+    @pytest.mark.asyncio
+    async def test_during_call_does_not_mask_response(self):
+        """during_call is input-side (async_moderation_hook) — must not scan response."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-during-call-no-response-scan",
+            patterns=self._patterns(),
+            event_hook=GuardrailEventHooks.during_call,
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" in content
+        assert "[EMAIL_REDACTED]" not in content
+
+    @pytest.mark.asyncio
+    async def test_default_event_hook_does_not_mask_response(self):
+        """Unset event_hook defaults to pre_call — must not scan response."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-default-no-response-scan",
+            patterns=self._patterns(),
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" in content
+        assert "[EMAIL_REDACTED]" not in content
+
+    @pytest.mark.asyncio
+    async def test_list_event_hook_with_post_call_masks(self):
+        """List containing post_call opts into response scanning."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-list-post-call-masks",
+            patterns=self._patterns(),
+            event_hook=[
+                GuardrailEventHooks.pre_call,
+                GuardrailEventHooks.post_call,
+            ],
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" not in content
+        assert "[EMAIL_REDACTED]" in content
+
+    @pytest.mark.asyncio
+    async def test_list_event_hook_only_pre_call_does_not_mask(self):
+        """List containing only pre_call must not scan response."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-list-only-pre-call",
+            patterns=self._patterns(),
+            event_hook=[GuardrailEventHooks.pre_call],
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" in content
+        assert "[EMAIL_REDACTED]" not in content
+
+    @pytest.mark.asyncio
+    async def test_mode_tag_routing_with_post_call_masks(self):
+        """Mode tag routing: any tag resolving to post_call opts into response scanning."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-mode-tag-post-call",
+            patterns=self._patterns(),
+            event_hook=Mode(
+                tags={"sensitive": "post_call", "internal": "pre_call"},
+                default="pre_call",
+            ),
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" not in content
+        assert "[EMAIL_REDACTED]" in content
+
+    @pytest.mark.asyncio
+    async def test_mode_tag_routing_all_pre_call_does_not_mask(self):
+        """Mode tag routing: all tags pre_call and default pre_call must not scan response."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-mode-tag-all-pre-call",
+            patterns=self._patterns(),
+            event_hook=Mode(
+                tags={"a": "pre_call", "b": "pre_call"},
+                default="pre_call",
+            ),
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" in content
+        assert "[EMAIL_REDACTED]" not in content
+
+    @pytest.mark.asyncio
+    async def test_mode_default_post_call_masks(self):
+        """Mode with default=post_call opts into response scanning."""
+        guardrail = ContentFilterGuardrail(
+            guardrail_name="test-mode-default-post-call",
+            patterns=self._patterns(),
+            event_hook=Mode(
+                tags={"a": "pre_call"},
+                default="post_call",
+            ),
+        )
+
+        content = await self._collect_stream(guardrail)
+
+        assert "test@example.com" not in content
+        assert "[EMAIL_REDACTED]" in content
