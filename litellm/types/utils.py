@@ -3567,7 +3567,12 @@ class DynamicPromptManagementParamLiteral(str, Enum):
 
     @classmethod
     def list_all_params(cls):
-        return [param.value for param in cls]
+        return list(_DYNAMIC_PROMPT_MANAGEMENT_ALL_PARAMS)
+
+
+_DYNAMIC_PROMPT_MANAGEMENT_ALL_PARAMS: frozenset = frozenset(
+    p.value for p in DynamicPromptManagementParamLiteral
+)
 
 
 class CallbacksByType(TypedDict):
