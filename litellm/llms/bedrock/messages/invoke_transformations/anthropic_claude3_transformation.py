@@ -389,8 +389,9 @@ class AmazonAnthropicClaudeMessagesConfig(
             programmatic_tool_calling_used or input_examples_used
         ):
             beta_set.discard(ANTHROPIC_TOOL_SEARCH_BETA_HEADER)
-            if self._supports_tool_search_on_bedrock(model):
-                beta_set.add("tool-search-tool-2025-10-19")
+            # Both headers must be sent together; centralized filter handles model restriction
+            beta_set.add("tool-search-tool-2025-10-19")
+            beta_set.add("tool-examples-2025-10-29")
 
     def _convert_output_format_to_inline_schema(
         self,
@@ -504,6 +505,10 @@ class AmazonAnthropicClaudeMessagesConfig(
         # Fixes: https://github.com/BerriAI/litellm/issues/22797
         anthropic_messages_request.pop("output_config", None)
 
+        # 5c. Remove `context_management` from request body (Bedrock doesn't support it as a body param;
+        # the feature is enabled via the anthropic-beta header instead)
+        anthropic_messages_request.pop("context_management", None)
+
         # 5a. Remove `custom` field from tools (Bedrock doesn't support it)
         # Claude Code sends `custom: {defer_loading: true}` on tool definitions,
         # which causes Bedrock to reject the request with "Extra inputs are not permitted"
@@ -547,14 +552,20 @@ class AmazonAnthropicClaudeMessagesConfig(
             beta_set=beta_set,
         )
 
-        if "tool-search-tool-2025-10-19" in beta_set:
-            beta_set.add("tool-examples-2025-10-29")
-
         filtered_auto_betas = filter_and_transform_beta_headers(
             beta_headers=list(beta_set - user_beta_set),
             provider="bedrock",
         )
-        filtered_betas = sorted(user_beta_set.union(set(filtered_auto_betas)))
+        filtered_user_betas = filter_and_transform_beta_headers(
+            beta_headers=list(user_beta_set),
+            provider="bedrock",
+        )
+        filtered_betas = sorted(set(filtered_user_betas).union(set(filtered_auto_betas)))
+
+        # Opus 4.7+ has native 1M context on Bedrock — strip the legacy beta
+        if any(p in model.lower() for p in ("opus-4.7", "opus_4.7", "opus-4-7", "opus_4_7")):
+            filtered_betas = [b for b in filtered_betas if b != "context-1m-2025-08-07"]
+
         if filtered_betas:
             anthropic_messages_request["anthropic_beta"] = filtered_betas
 
