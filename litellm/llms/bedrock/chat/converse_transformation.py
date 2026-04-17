@@ -1369,7 +1369,7 @@ class AmazonConverseConfig(BaseConfig):
         if anthropic_beta_list and base_model.startswith("anthropic"):
             filtered_betas = filter_and_transform_beta_headers(
                 beta_headers=anthropic_beta_list,
-                provider="bedrock",
+                provider="bedrock_converse",
             )
             if filtered_betas:
                 additional_request_params["anthropic_beta"] = filtered_betas

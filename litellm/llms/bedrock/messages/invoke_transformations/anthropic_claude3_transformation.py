@@ -556,7 +556,16 @@ class AmazonAnthropicClaudeMessagesConfig(
             beta_headers=list(beta_set - user_beta_set),
             provider="bedrock",
         )
-        filtered_betas = sorted(user_beta_set.union(set(filtered_auto_betas)))
+        filtered_user_betas = filter_and_transform_beta_headers(
+            beta_headers=list(user_beta_set),
+            provider="bedrock",
+        )
+        filtered_betas = sorted(set(filtered_user_betas).union(set(filtered_auto_betas)))
+
+        # Opus 4.7+ has native 1M context on Bedrock — strip the legacy beta
+        if any(p in model.lower() for p in ("opus-4.7", "opus_4.7", "opus-4-7", "opus_4_7")):
+            filtered_betas = [b for b in filtered_betas if b != "context-1m-2025-08-07"]
+
         if filtered_betas:
             anthropic_messages_request["anthropic_beta"] = filtered_betas
 
