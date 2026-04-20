@@ -191,7 +191,7 @@ Currently implemented for:
 - Gemini (if GEMINI_API_KEY is set)
 - XAI (if XAI_API_KEY is set)   
 - Anthropic (if ANTHROPIC_API_KEY is set)
-- Ollama (if OLLAMA_API_BASE is set)
+- Ollama (if OLLAMA_API_KEY is set)
 
 You can also specify a custom provider to check:
 
