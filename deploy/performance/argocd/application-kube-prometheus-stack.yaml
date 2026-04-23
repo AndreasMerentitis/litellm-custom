@@ -1,0 +1,30 @@
+# Argo CD Application: kube-prometheus-stack → namespace monitoring.
+#
+# Chart: https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack
+# Pinned to upstream chart release tag (not floating `main`). Bump `targetRevision` when upgrading.
+#
+# Apply:
+#   kubectl apply -n argocd -f deploy/performance/argocd/application-kube-prometheus-stack.yaml
+#
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kube-prometheus-stack
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/prometheus-community/helm-charts.git
+    targetRevision: kube-prometheus-stack-83.7.0
+    path: charts/kube-prometheus-stack
+    helm:
+      releaseName: kube-prometheus-stack
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

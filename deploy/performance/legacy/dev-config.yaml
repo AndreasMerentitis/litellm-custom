@@ -1,0 +1,31 @@
+# Proxy config for legacy Kustomize only (in-cluster Postgres + Redis). See kustomize/kustomization.yaml.
+# Helm + Argo: use deploy/performance/helm/litellm-values.yaml → proxy_config.
+#
+# Legacy Secret litellm-dotenv: DATABASE_URL, DATABASE_PASSWORD (same value as in URL), PROXY_MASTER_KEY.
+# Redis: litellm-static-env ConfigMap sets REDIS_HOST / REDIS_PORT for this overlay.
+
+model_list:
+  - model_name: fake-openai-endpoint
+    litellm_params:
+      model: openai/fake-model
+      api_key: fake-key
+      api_base: https://exampleopenaiendpoint-production.up.railway.app/
+      timeout: 40
+
+general_settings:
+  master_key: os.environ/PROXY_MASTER_KEY
+  health_check_details: False
+  database_url: os.environ/DATABASE_URL
+
+litellm_settings:
+  network_mock: False
+  json_logs: True
+  drop_params: True
+  telemetry: False
+  callbacks: []
+  public_routes: ["LiteLLMRoutes.public_routes", "/health/liveliness"]
+  num_retries: 0
+  cache: True
+  cache_params:
+    type: redis
+    supported_call_types: []
