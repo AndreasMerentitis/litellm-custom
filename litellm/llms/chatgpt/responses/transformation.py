@@ -1,5 +1,5 @@
 import json
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from litellm.constants import STREAM_SSE_DONE_STRING
 from litellm.exceptions import AuthenticationError
@@ -25,6 +25,7 @@ from ..common_utils import (
     get_chatgpt_default_headers,
     get_chatgpt_default_instructions,
 )
+from ..db_authenticator import resolve_authenticator
 
 
 class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
@@ -42,8 +43,9 @@ class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
         model: str,
         litellm_params: Optional[GenericLiteLLMParams],
     ) -> dict:
+        authenticator = resolve_authenticator(None, litellm_params, self.authenticator)
         try:
-            access_token = self.authenticator.get_access_token()
+            access_token = authenticator.get_access_token()
         except GetAccessTokenError as e:
             raise AuthenticationError(
                 model=model,
@@ -51,7 +53,7 @@ class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
                 message=str(e),
             )
 
-        account_id = self.authenticator.get_account_id()
+        account_id = authenticator.get_account_id()
         session_id = ensure_chatgpt_session_id(litellm_params)
         default_headers = get_chatgpt_default_headers(
             access_token, account_id, session_id
@@ -77,9 +79,9 @@ class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
         existing_instructions = request.get("instructions")
         if existing_instructions:
             if base_instructions not in existing_instructions:
-                request[
-                    "instructions"
-                ] = f"{base_instructions}\n\n{existing_instructions}"
+                request["instructions"] = (
+                    f"{base_instructions}\n\n{existing_instructions}"
+                )
         else:
             request["instructions"] = base_instructions
         request["store"] = False
@@ -132,8 +134,39 @@ class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
             additional_args={"complete_input_dict": {}},
         )
 
-        completed_response = None
-        error_message = None
+        completed_response, error_message = self._parse_codex_sse_response(body_text)
+        if completed_response is None:
+            raise OpenAIError(
+                message=error_message or raw_response.text,
+                status_code=raw_response.status_code,
+            )
+
+        raw_headers = dict(raw_response.headers)
+        processed_headers = process_response_headers(raw_headers)
+        if not hasattr(completed_response, "_hidden_params"):
+            setattr(completed_response, "_hidden_params", {})
+        completed_response._hidden_params["additional_headers"] = processed_headers
+        completed_response._hidden_params["headers"] = raw_headers
+        return completed_response
+
+    @staticmethod
+    def _parse_codex_sse_response(
+        body_text: str,
+    ) -> Tuple[Optional[ResponsesAPIResponse], Optional[str]]:
+        """
+        Walk the Codex-backend SSE stream and reconstruct a
+        :class:`ResponsesAPIResponse` from a mix of
+        ``response.output_item.done`` events (per-item payloads) and the
+        terminal ``response.completed`` frame (which ChatGPT may ship
+        with an empty ``output`` array).
+
+        Returns ``(completed_response, error_message)`` — at most one is
+        non-None. Caller raises if the response is None.
+        """
+        completed_response: Optional[ResponsesAPIResponse] = None
+        error_message: Optional[str] = None
+        output_items: list = []
+
         for chunk in body_text.splitlines():
             stripped_chunk = CustomStreamWrapper._strip_sse_data_from_chunk(chunk)
             if not stripped_chunk:
@@ -150,6 +183,11 @@ class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
             if not isinstance(parsed_chunk, dict):
                 continue
             event_type = parsed_chunk.get("type")
+            if event_type == ResponsesAPIStreamEvents.OUTPUT_ITEM_DONE:
+                item = parsed_chunk.get("item")
+                if isinstance(item, dict):
+                    output_items.append(item)
+                continue
             if event_type == ResponsesAPIStreamEvents.RESPONSE_COMPLETED:
                 response_payload = parsed_chunk.get("response")
                 if isinstance(response_payload, dict):
@@ -158,6 +196,10 @@ class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
                         response_payload["created_at"] = _safe_convert_created_field(
                             response_payload["created_at"]
                         )
+                    # Codex backend: fold per-item events in when the
+                    # completed frame's ``output`` is empty.
+                    if not response_payload.get("output") and output_items:
+                        response_payload["output"] = output_items
                     try:
                         completed_response = ResponsesAPIResponse(**response_payload)
                     except Exception:
@@ -178,26 +220,15 @@ class ChatGPTResponsesAPIConfig(OpenAIResponsesAPIConfig):
                     else:
                         error_message = str(error_obj)
 
-        if completed_response is None:
-            raise OpenAIError(
-                message=error_message or raw_response.text,
-                status_code=raw_response.status_code,
-            )
-
-        raw_headers = dict(raw_response.headers)
-        processed_headers = process_response_headers(raw_headers)
-        if not hasattr(completed_response, "_hidden_params"):
-            setattr(completed_response, "_hidden_params", {})
-        completed_response._hidden_params["additional_headers"] = processed_headers
-        completed_response._hidden_params["headers"] = raw_headers
-        return completed_response
+        return completed_response, error_message
 
     def get_complete_url(
         self,
         api_base: Optional[str],
         litellm_params: dict,
     ) -> str:
-        api_base = api_base or self.authenticator.get_api_base() or CHATGPT_API_BASE
+        authenticator = resolve_authenticator(None, litellm_params, self.authenticator)
+        api_base = api_base or authenticator.get_api_base() or CHATGPT_API_BASE
         api_base = api_base.rstrip("/")
         return f"{api_base}/responses"
 

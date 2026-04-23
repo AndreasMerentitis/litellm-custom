@@ -1,7 +1,6 @@
 from typing import List, Optional, Tuple
 
 
-from litellm.exceptions import AuthenticationError
 from litellm.llms.openai.openai import OpenAIConfig
 from litellm.types.llms.openai import AllMessageValues
 
@@ -11,6 +10,7 @@ from ..common_utils import (
     GetAPIKeyError,
     get_copilot_default_headers,
 )
+from ..db_authenticator import resolve_authenticator
 
 
 class GithubCopilotConfig(OpenAIConfig):
@@ -30,16 +30,17 @@ class GithubCopilotConfig(OpenAIConfig):
         api_key: Optional[str],
         custom_llm_provider: str,
     ) -> Tuple[Optional[str], Optional[str], str]:
-        dynamic_api_base = self.authenticator.get_api_base() or GITHUB_COPILOT_API_BASE
-        try:
-            dynamic_api_key = self.authenticator.get_api_key()
-        except GetAPIKeyError as e:
-            raise AuthenticationError(
-                model=model,
-                llm_provider=custom_llm_provider,
-                message=str(e),
-            )
-        return dynamic_api_base, dynamic_api_key, custom_llm_provider
+        # Do NOT call ``get_api_key()`` here — see the ChatGPT chat
+        # transformation for the full rationale. At startup-time proxy
+        # resolution, triggering the filesystem authenticator with no
+        # tokens would fire the GitHub device-code flow and block. Actual
+        # auth resolution happens in ``validate_environment`` at request
+        # time via ``resolve_authenticator``.
+        authenticator = resolve_authenticator(api_key, None, self.authenticator)
+        dynamic_api_base = (
+            api_base or authenticator.get_api_base() or GITHUB_COPILOT_API_BASE
+        )
+        return dynamic_api_base, api_key, custom_llm_provider
 
     def _transform_messages(
         self,
@@ -83,8 +84,11 @@ class GithubCopilotConfig(OpenAIConfig):
         )
 
         # Add Copilot-specific headers (editor-version, user-agent, etc.)
+        authenticator = resolve_authenticator(
+            api_key, litellm_params, self.authenticator
+        )
         try:
-            copilot_api_key = self.authenticator.get_api_key()
+            copilot_api_key = authenticator.get_api_key()
             copilot_headers = get_copilot_default_headers(copilot_api_key)
             validated_headers = {**copilot_headers, **validated_headers}
         except GetAPIKeyError:

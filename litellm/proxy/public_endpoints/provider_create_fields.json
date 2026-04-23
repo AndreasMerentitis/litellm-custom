@@ -571,6 +571,24 @@
     "default_model_placeholder": "gpt-3.5-turbo"
   },
   {
+    "provider": "ChatGPT",
+    "provider_display_name": "ChatGPT (OAuth)",
+    "litellm_provider": "chatgpt",
+    "credential_fields": [
+      {
+        "key": "api_key",
+        "label": "OAuth credential",
+        "placeholder": "Select a stored ChatGPT OAuth credential",
+        "tooltip": "Pick a credential you signed in with via Credentials \u2192 Add Credential \u2192 ChatGPT (OAuth). The proxy resolves the chosen name to the stored OAuth tokens at request time.",
+        "required": true,
+        "field_type": "oauth_credential_select",
+        "options": null,
+        "default_value": null
+      }
+    ],
+    "default_model_placeholder": "gpt-5.3-codex"
+  },
+  {
     "provider": "CLARIFAI",
     "provider_display_name": "Clarifai",
     "litellm_provider": "clarifai",
