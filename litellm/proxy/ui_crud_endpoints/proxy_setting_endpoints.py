@@ -1172,7 +1172,7 @@ async def update_ui_settings(
     Update UI-specific configuration flags.
     Only proxy admins are allowed to modify these settings.
     """
-    from litellm.proxy.proxy_server import prisma_client, store_model_in_db
+    from litellm.proxy.proxy_server import prisma_client
 
     if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
         raise HTTPException(
@@ -1183,14 +1183,6 @@ async def update_ui_settings(
         raise HTTPException(
             status_code=500,
             detail={"error": "Database not connected. Please connect a database."},
-        )
-
-    if store_model_in_db is not True:
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "error": "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature."
-            },
         )
 
     # Only include fields the caller actually sent (not Pydantic defaults).
