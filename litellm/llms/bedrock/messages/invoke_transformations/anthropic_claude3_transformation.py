@@ -32,6 +32,7 @@ from litellm.llms.bedrock.common_utils import (
     is_claude_4_5_on_bedrock,
     normalize_tool_input_schema_types_for_bedrock_invoke,
     remove_custom_field_from_tools,
+    strip_bedrock_routing_prefix,
 )
 from litellm.types.llms.anthropic import ANTHROPIC_TOOL_SEARCH_BETA_HEADER
 from litellm.types.llms.bedrock import BedrockInvokeAnthropicMessagesRequest
@@ -40,6 +41,7 @@ from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import GenericStreamingChunk
 from litellm.types.utils import GenericStreamingChunk as GChunk
 from litellm.types.utils import ModelResponseStream
+from litellm.utils import _supports_factory
 
 if TYPE_CHECKING:
     from litellm.litellm_core_utils.litellm_logging import Logging as _LiteLLMLoggingObj
@@ -504,6 +506,16 @@ class AmazonAnthropicClaudeMessagesConfig(
                 output_format=output_format,
                 anthropic_messages_request=anthropic_messages_request,
             )
+
+        # 5b. Bedrock Invoke supports output_config (effort) for Claude 4.6+ models,
+        # but older models do not — strip it to avoid request rejection.
+        # Ref: https://github.com/BerriAI/litellm/issues/22797
+        if not _supports_factory(
+            model=strip_bedrock_routing_prefix(model),
+            custom_llm_provider="bedrock",
+            key="supports_output_config",
+        ):
+            anthropic_messages_request.pop("output_config", None)
 
         # 5a. Remove `custom` field from tools (Bedrock doesn't support it)
         # Claude Code sends `custom: {defer_loading: true}` on tool definitions,
