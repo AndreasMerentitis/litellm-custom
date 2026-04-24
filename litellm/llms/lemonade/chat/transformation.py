@@ -68,7 +68,7 @@ class LemonadeChatConfig(OpenAILikeChatConfig):
         This method queries the Lemonade /models endpoint to retrieve the list of available models.
 
         Args:
-            api_key: Optional API key (Lemonade doesn't require authentication)
+            api_key: Optional API key for authentication
             api_base: Optional API base URL (defaults to LEMONADE_API_BASE env var or http://localhost:8000)
 
         Returns:
@@ -110,8 +110,8 @@ class LemonadeChatConfig(OpenAILikeChatConfig):
             or get_secret_str("LEMONADE_API_BASE")
             or "http://localhost:8000/api/v1"
         )  # type: ignore
-        # Lemonade doesn't check the key
-        key = "lemonade"
+        # Use explicitly provided key, fall back to env var, then to default
+        key = api_key or get_secret_str("LEMONADE_API_KEY") or "lemonade"
         return api_base, key
 
     def transform_response(
