@@ -5,6 +5,7 @@ End-to-end test for MCP Semantic Tool Filtering
 import asyncio
 import os
 import sys
+import types
 from unittest.mock import Mock
 
 import pytest
@@ -30,12 +31,38 @@ except ImportError:
 @pytest.mark.skipif(
     not os.environ.get("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set in environment"
 )
-async def test_e2e_semantic_filter():
+async def test_e2e_semantic_filter(monkeypatch):
     """E2E: Load router/filter and verify hook filters tools."""
     from litellm import Router
+    from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
+        global_mcp_server_manager,
+    )
     from litellm.proxy.hooks.mcp_semantic_filter import SemanticToolFilterHook
     from litellm.proxy._experimental.mcp_server.semantic_tool_filter import (
         SemanticMCPToolFilter,
+    )
+
+    # Register fake MCP servers for each hyphen-prefix used in the tool
+    # names below, so the hook's registry-based classifier treats them as
+    # MCP tools. Without this the tools fall into `non_mcp_tools` and the
+    # hook early-returns before the semantic filter runs.
+    fake_registry = {
+        prefix: types.SimpleNamespace(alias=None, server_name=prefix, server_id=prefix)
+        for prefix in (
+            "gmail",
+            "calendar",
+            "files",
+            "web",
+            "slack",
+            "docs",
+            "db",
+            "api",
+            "tasks",
+            "notes",
+        )
+    }
+    monkeypatch.setattr(
+        global_mcp_server_manager, "get_registry", lambda: fake_registry
     )
 
     # Create router and filter
@@ -55,51 +82,53 @@ async def test_e2e_semantic_filter():
         enabled=True,
     )
 
-    # Create 10 tools
+    # Create 10 tools (MCP-prefixed names so the hook classifies them as MCP)
     tools = [
         MCPTool(
-            name="gmail_send",
+            name="gmail-send_email",
             description="Send an email via Gmail",
             inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="calendar_create",
+            name="calendar-create_event",
             description="Create a calendar event",
             inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="file_upload",
+            name="files-upload",
             description="Upload a file",
             inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="web_search",
+            name="web-search",
             description="Search the web",
             inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="slack_send",
+            name="slack-send_message",
             description="Send Slack message",
             inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="doc_read", description="Read document", inputSchema={"type": "object"}
+            name="docs-read",
+            description="Read document",
+            inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="db_query",
+            name="db-query",
             description="Query database",
             inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="api_call", description="Make API call", inputSchema={"type": "object"}
+            name="api-call", description="Make API call", inputSchema={"type": "object"}
         ),
         MCPTool(
-            name="task_create",
+            name="tasks-create",
             description="Create task",
             inputSchema={"type": "object"},
         ),
         MCPTool(
-            name="note_add", description="Add note", inputSchema={"type": "object"}
+            name="notes-add", description="Add note", inputSchema={"type": "object"}
         ),
     ]
 

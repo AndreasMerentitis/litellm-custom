@@ -5,9 +5,17 @@ Pre-call hook that filters MCP tools semantically before LLM inference.
 Reduces context window size and improves tool selection accuracy.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
+    global_mcp_server_manager,
+)
+from litellm.proxy._experimental.mcp_server.utils import (
+    get_server_prefix,
+    is_tool_name_prefixed,
+    normalize_server_name,
+)
 from litellm.constants import (
     DEFAULT_MCP_SEMANTIC_FILTER_EMBEDDING_MODEL,
     DEFAULT_MCP_SEMANTIC_FILTER_SIMILARITY_THRESHOLD,
@@ -128,6 +136,29 @@ class SemanticToolFilterHook(CustomLogger):
             return "litellm_metadata"
         return "metadata"
 
+    def _partition_mcp_tools(self, tools: List[Any]) -> Tuple[List[Any], List[Any]]:
+        """
+        Split tools into (mcp_tools, non_mcp_tools) using the live MCP server
+        registry. Building the known-prefix set from the registry prevents
+        hyphenated non-MCP tool names (e.g. "text-to-speech") from being
+        misclassified as MCP.
+        """
+        known_prefixes = {
+            normalize_server_name(get_server_prefix(s))
+            for s in global_mcp_server_manager.get_registry().values()
+            if get_server_prefix(s)
+        }
+
+        mcp_tools: List[Any] = []
+        non_mcp_tools: List[Any] = []
+        for t in tools:
+            name = t.get("name", "") if isinstance(t, dict) else getattr(t, "name", "")
+            if is_tool_name_prefixed(name, known_server_prefixes=known_prefixes):
+                mcp_tools.append(t)
+            else:
+                non_mcp_tools.append(t)
+        return mcp_tools, non_mcp_tools
+
     async def async_pre_call_hook(
         self,
         user_api_key_dict: "UserAPIKeyAuth",
@@ -223,11 +254,29 @@ class SemanticToolFilterHook(CustomLogger):
                 f"with query: '{user_query[:50]}...'"
             )
 
-            # Filter tools semantically
-            filtered_tools = await self.filter.filter_tools(
+            # Only filter MCP tools; pass non-MCP tools through untouched.
+            mcp_tools, non_mcp_tools = self._partition_mcp_tools(tools)
+
+            if not mcp_tools:
+                return None
+
+            # Filter only MCP tools semantically
+            filtered_mcp_tools = await self.filter.filter_tools(
                 query=user_query,
-                available_tools=tools,  # type: ignore
+                available_tools=mcp_tools,  # type: ignore
             )
+
+            # If no MCP tools matched and no non-MCP tools exist, fall back
+            # to the first top_k MCP tools to avoid an empty tool list.
+            if not filtered_mcp_tools and not non_mcp_tools:
+                limit = self.filter.top_k
+                filtered_mcp_tools = mcp_tools[:limit]
+                verbose_proxy_logger.warning(
+                    f"No semantic matches and no non-MCP tools — "
+                    f"falling back to first {limit} MCP tools"
+                )
+
+            filtered_tools = filtered_mcp_tools + non_mcp_tools
 
             # Always update tools and emit header (even if count unchanged)
             data["tools"] = filtered_tools
