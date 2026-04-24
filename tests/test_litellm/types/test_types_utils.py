@@ -19,6 +19,16 @@ def test_hidden_params_response_ms():
     assert hidden_params_dict.get("_response_ms") == 100
 
 
+def test_dynamic_prompt_management_list_all_params_preserves_enum_order():
+    from litellm.types.utils import DynamicPromptManagementParamLiteral
+
+    assert DynamicPromptManagementParamLiteral.list_all_params() == [
+        "cache_control_injection_points",
+        "knowledge_bases",
+        "vector_store_ids",
+    ]
+
+
 def test_chat_completion_delta_tool_call():
     from litellm.types.utils import ChatCompletionDeltaToolCall, Function
 
