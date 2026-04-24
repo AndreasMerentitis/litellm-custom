@@ -1405,7 +1405,7 @@ class JWTAuthManager:
         return None
 
     @staticmethod
-    async def auth_builder(
+    async def auth_builder(  # noqa: PLR0915
         api_key: str,
         jwt_handler: JWTHandler,
         request_data: dict,
@@ -1579,6 +1579,43 @@ class JWTAuthManager:
             prisma_client=prisma_client,
             user_api_key_cache=user_api_key_cache,
         )
+
+        # If JWT did not resolve team_id, but the user belongs to exactly one team in
+        # LiteLLM, use that team for auth and spend. Multiple teams: ambiguous — skip.
+        if (
+            team_id is None
+            and user_object is not None
+            and user_object.teams
+            and len(user_object.teams) == 1
+        ):
+            _tid = user_object.teams[0]
+            try:
+                team_row = await get_team_object(
+                    team_id=_tid,
+                    prisma_client=prisma_client,
+                    user_api_key_cache=user_api_key_cache,
+                    parent_otel_span=parent_otel_span,
+                    proxy_logging_obj=proxy_logging_obj,
+                    team_id_upsert=jwt_handler.litellm_jwtauth.team_id_upsert,
+                )
+                if team_row is not None and not user_id:
+                    team_id, team_object = _tid, team_row
+                elif team_row is not None and user_id:
+                    team_membership_object = await get_team_membership(
+                        user_id=user_id,
+                        team_id=_tid,
+                        prisma_client=prisma_client,
+                        user_api_key_cache=user_api_key_cache,
+                        parent_otel_span=parent_otel_span,
+                        proxy_logging_obj=proxy_logging_obj,
+                    )
+                    team_id, team_object = _tid, team_row
+            except Exception:
+                verbose_proxy_logger.debug(
+                    "JWT single-team fallback error, skipping. team_id=%s",
+                    _tid,
+                    exc_info=True,
+                )
 
         ## MAP USER TO TEAMS
         await JWTAuthManager.map_user_to_teams(
