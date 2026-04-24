@@ -1732,3 +1732,139 @@ async def test_user_api_key_auth_builder_no_blocking_calls():
     finally:
         for k, v in _originals.items():
             setattr(_proxy_server_mod, k, v)
+
+
+# ---------------------------------------------------------------------------
+# Regression coverage for issue #25966 — when the proxy runs without a DB
+# and `allow_requests_on_db_unavailable: true`, the cache-only call to
+# get_key_object inside _user_api_key_auth_builder raises on every request
+# (no DB to fall back to). The exception is intentionally swallowed, but it
+# used to propagate through the surrounding `tracer.trace(...)` context
+# manager first, so Datadog APM tagged the
+# `litellm.proxy.auth.get_key_object_check_cache` span as errored on every
+# request and the APM error rate looked like the proxy was on fire.
+#
+# The fix is purely structural — reorder `try:` and
+# `with tracer.trace(...)` so the try lives inside the tracer scope — so
+# the regression test is also structural. It walks the AST of
+# litellm/proxy/auth/user_api_key_auth.py, locates the `with` statement
+# that opens the check-cache span, and asserts two invariants on it:
+#
+#   1. The `with` is NOT the direct body of a `try` (i.e. a previous
+#      author has not re-wrapped it). That would make the exception
+#      propagate through the span scope again.
+#
+#   2. The FIRST statement inside the `with` body IS a `try`. That is
+#      where the "No DB Connected" exception must be caught so DD APM
+#      never sees it escape.
+#
+# Walking the AST is the only reliable way to validate this — a
+# behavioural test that inlines the correct pattern or merely slices the
+# source by string offsets ends up tautological. If the production code
+# is ever reverted, this test fails loudly.
+# ---------------------------------------------------------------------------
+
+
+def _find_check_cache_with(tree: "ast.AST") -> "Tuple[ast.With, list]":
+    """
+    Return the `ast.With` node that opens the
+    `litellm.proxy.auth.get_key_object_check_cache` span, and the list of
+    ancestor nodes from root down to (but not including) the With.
+    """
+    import ast
+
+    target_span_name = "litellm.proxy.auth.get_key_object_check_cache"
+
+    def _with_has_target_span(node: ast.With) -> bool:
+        for item in node.items:
+            call = item.context_expr
+            if (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "trace"
+                and call.args
+                and isinstance(call.args[0], ast.Constant)
+                and call.args[0].value == target_span_name
+            ):
+                return True
+        return False
+
+    ancestors: list = []
+    found: "Optional[Tuple[ast.With, list]]" = None
+
+    def visit(node, parents):
+        nonlocal found
+        if found is not None:
+            return
+        if isinstance(node, ast.With) and _with_has_target_span(node):
+            found = (node, list(parents))
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, parents + [node])
+
+    visit(tree, ancestors)
+    assert found is not None, (
+        f"AST walk could not find `with tracer.trace({target_span_name!r})` "
+        f"— did someone rename the span?"
+    )
+    return found  # type: ignore[return-value]
+
+
+def test_check_cache_span_is_outside_try_block_ast_guard():
+    """
+    AST-level regression guard for #25966.
+
+    Fails if the cache-check `with tracer.trace(...)` is directly wrapped
+    by a `try` block — which is exactly the broken ordering that let the
+    cache-miss exception escape the span scope and taint DD APM spans.
+    """
+    import ast
+    import inspect
+
+    import litellm.proxy.auth.user_api_key_auth as auth_module
+
+    tree = ast.parse(inspect.getsource(auth_module))
+    with_node, ancestors = _find_check_cache_with(tree)
+
+    # The immediate enclosing statement of the With must not be a Try
+    # where the With is the first element of the try body. Walk
+    # outwards: any Try whose `body` is the block that directly owns
+    # the With is a regression.
+    for ancestor in reversed(ancestors):
+        if isinstance(ancestor, ast.Try):
+            if with_node in ancestor.body:
+                raise AssertionError(
+                    "regressed: `try:` is wrapping "
+                    "`with tracer.trace(\"...get_key_object_check_cache\")`. "
+                    "Put try/except INSIDE the tracer span, otherwise DD APM "
+                    "tags every request's span as errored (see #25966)."
+                )
+        # Stop climbing at the enclosing function — anything above it
+        # is irrelevant to this block's exception semantics.
+        if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            break
+
+
+def test_check_cache_span_body_starts_with_try_ast_guard():
+    """
+    Complement to the guard above: the first statement inside the
+    check-cache `with` block must be a `try`, so the "No DB Connected"
+    exception is caught BEFORE it can escape the span scope.
+    """
+    import ast
+    import inspect
+
+    import litellm.proxy.auth.user_api_key_auth as auth_module
+
+    tree = ast.parse(inspect.getsource(auth_module))
+    with_node, _ = _find_check_cache_with(tree)
+
+    assert with_node.body, (
+        "the check-cache `with tracer.trace(...)` block is empty?"
+    )
+    assert isinstance(with_node.body[0], ast.Try), (
+        "regressed: the first statement inside the check-cache tracer "
+        "span is not `try:` — the cache-miss exception will propagate "
+        "through the span scope and DD APM will tag it as errored "
+        "(see #25966)."
+    )
