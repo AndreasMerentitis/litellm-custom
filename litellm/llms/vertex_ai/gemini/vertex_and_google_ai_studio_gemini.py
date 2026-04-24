@@ -1585,6 +1585,19 @@ class VertexGeminiConfig(VertexAIBaseConfig, BaseConfig):
     ]:
         function: Optional[ChatCompletionToolCallFunctionChunk] = None
         _tools: List[ChatCompletionToolCallChunk] = []
+        # Collect thoughtSignature values ONLY from thought parts (thought: true).
+        # Gemini may return: [{thought: true, thoughtSignature: "..."}, {functionCall: A}, ...]
+        # In this layout the signature belongs to ALL function calls in the turn (it
+        # encodes the model's reasoning context for multi-turn preservation), so we
+        # propagate it to every parallel call via the fallback below.
+        # We intentionally exclude functionCall parts here — a signature on a
+        # functionCall part is already consumed via `part.get("thoughtSignature")`
+        # in the loop and must NOT bleed into sibling calls.
+        _thought_signatures = [
+            p.get("thoughtSignature")
+            for p in parts
+            if p.get("thought") and p.get("thoughtSignature")
+        ]
         for part in parts:
             if "functionCall" in part:
                 _function_chunk: ChatCompletionToolCallFunctionChunk = {
@@ -1593,8 +1606,11 @@ class VertexGeminiConfig(VertexAIBaseConfig, BaseConfig):
                         part["functionCall"]["args"], ensure_ascii=False
                     ),
                 }
-                # Extract thought signature if present
-                thought_signature = part.get("thoughtSignature")
+                # Extract thought signature: prefer this part's own, fallback to
+                # a signature from a sibling thought part
+                thought_signature = part.get("thoughtSignature") or (
+                    _thought_signatures[0] if _thought_signatures else None
+                )
 
                 if is_function_call is True:
                     function_dict: Dict[str, Any] = dict(_function_chunk)
